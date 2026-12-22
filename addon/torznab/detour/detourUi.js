@@ -76,6 +76,7 @@ export function renderDetourPanel({ detourConfig = { enabled: false, providers: 
         </span>
         <details class="detour-provider-details">
           <summary>Consulta e resultado</summary>
+          <p>Última consulta ao site: <span data-detour-requests="${escapeHtml(providerId)}">—</span></p>
           <p>Consulta: <span data-detour-last-query="${escapeHtml(providerId)}">Nenhum teste</span> · origem: <span data-detour-source="${escapeHtml(providerId)}">—</span> · Resultado: <span data-detour-error="${escapeHtml(providerId)}">Sem teste</span></p>
         </details>
       </div>

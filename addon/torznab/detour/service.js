@@ -1,5 +1,6 @@
 import { TtlCache } from '../iptv/embedtv/cache.js';
-import { normalizeDetailPageLimit, scrapeProvider } from './scraper.js';
+import { normalizeDetailPageLimit } from './scraper.js';
+import { createDetourScraper } from './comando.js';
 import {
   DEFAULT_PROVIDER_ID,
   DETOUR_PROVIDERS,
@@ -21,7 +22,7 @@ const DEFAULT_PROBE_COOLDOWN_MS = 60 * 1000;
 
 export class DetourSearchService {
   constructor(options = {}) {
-    this.scrape = options.scrape || scrapeProvider;
+    this.scrape = options.scrape || createDetourScraper();
     this.clock = options.clock || (() => Date.now());
     this.maxTaskMs = positiveInteger(options.maxTaskMs, DEFAULT_MAX_TASK_MS);
     this.responseWaitMs = nonNegativeInteger(options.responseWaitMs, DEFAULT_RESPONSE_WAIT_MS);
@@ -107,6 +108,8 @@ export class DetourSearchService {
         outcome: cached.value.outcome,
         count: cached.value.rows?.length || 0,
         source: 'fresh_cache',
+        accessMode: cached.value.accessMode,
+        directStatus: cached.value.directStatus,
         durationMs: undefined,
       });
       return responseResult(cached.value, {
@@ -131,6 +134,8 @@ export class DetourSearchService {
         outcome: cached.value.outcome,
         count: cached.value.rows?.length || 0,
         source: 'stale_cache',
+        accessMode: cached.value.accessMode,
+        directStatus: cached.value.directStatus,
         durationMs: undefined,
       });
       return responseResult(cached.value, {
@@ -172,6 +177,9 @@ export class DetourSearchService {
         outcome: waited.value.outcome,
         count: waited.value.rows?.length || 0,
         source: scheduled.task.completionSource || 'network',
+        accessMode: waited.value.accessMode,
+        directStatus: waited.value.directStatus,
+        siteRequests: waited.value.metrics?.requests,
         durationMs: scheduled.task.completionSource === 'network' ? Date.now() - startWaitAt : undefined,
       });
       return responseResult(waited.value, { cacheState: 'miss' });
@@ -247,6 +255,8 @@ export class DetourSearchService {
         providerId,
         ok: result.outcome === 'success' || result.outcome === 'no_results',
         outcome: result.outcome,
+        accessMode: result.accessMode,
+        directStatus: result.directStatus,
         count: result.rows?.length || 0,
         durationMs,
         errors: result.errors,
@@ -301,6 +311,8 @@ export class DetourSearchService {
     history.lastDurationMs = event.durationMs;
     history.lastCount = event.count;
     history.lastSource = event.source;
+    history.lastAccessMode = event.accessMode;
+    history.lastDirectStatus = event.directStatus;
 
     if (event.source === 'network') {
       history.lastVerifiedAt = history.lastSearchAt;
@@ -308,6 +320,12 @@ export class DetourSearchService {
       history.lastVerifiedDurationMs = event.durationMs;
       history.lastVerifiedCount = event.count;
       history.lastVerifiedSource = event.source;
+      history.lastVerifiedAccessMode = event.accessMode;
+      history.lastVerifiedDirectStatus = event.directStatus;
+      if (Array.isArray(event.siteRequests)) {
+        history.lastSiteRequestCount = event.siteRequests.length;
+        history.lastSiteHtmlBytes = event.siteRequests.reduce((sum, request) => sum + (Number(request.bytes) || 0), 0);
+      }
 
       if (event.outcome === 'success' || event.outcome === 'no_results') {
         history.lastSuccessAt = history.lastSearchAt;
@@ -494,6 +512,9 @@ export class DetourSearchService {
         outcome: result.outcome,
         count: result.rows?.length || 0,
         source: 'network',
+        accessMode: result.accessMode,
+        directStatus: result.directStatus,
+        siteRequests: result.metrics?.requests,
         durationMs: Date.now() - (task.startedAtMs || Date.now()),
         error: result.errors?.[0]?.code,
       });
@@ -803,6 +824,8 @@ function cacheableSnapshot(result) {
     type: result.type,
     providerId: result.providerId,
     provider: result.provider,
+    accessMode: result.accessMode,
+    directStatus: result.directStatus,
     outcome: result.outcome,
     rows: result.rows.map(cloneValue),
     counts: result.counts ? cloneValue(result.counts) : undefined,

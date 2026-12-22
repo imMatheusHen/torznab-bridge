@@ -8,6 +8,7 @@ import {
   buildProviderFallbackUrls,
 } from './constants.js';
 import { fetchProviderHtml } from './client.js';
+import { normalizeImdbId } from '../release.js';
 import {
   extractProviderListing,
   isBlockedResponse,
@@ -79,6 +80,7 @@ function createContext(options) {
       validRows: 0,
       magnetsExtracted: 0,
       invalidMagnets: 0,
+      rejectedIdentity: 0,
       duplicates: 0,
       truncatedRows: 0,
     },
@@ -251,6 +253,10 @@ async function collectDetailPages(context, relevantEntries) {
     context.counts.duplicates += parsed.duplicateMagnets;
 
     for (const row of parsed.results.filter(row => matchesRequestedSeason(row, context))) {
+      if (!matchesRequestedImdb(row, context)) {
+        context.counts.rejectedIdentity += 1;
+        continue;
+      }
       if (seenHashes.has(row.infoHash)) {
         context.counts.duplicates += 1;
         continue;
@@ -335,6 +341,12 @@ function isListingSeasonCompatible(title, requestedSeason) {
   if (!seasonMatch) return true;
   const explicitSeason = Number(seasonMatch[1]);
   return !Number.isInteger(explicitSeason) || explicitSeason === requestedSeason;
+}
+
+function matchesRequestedImdb(row, context) {
+  const requested = normalizeImdbId(context.imdbId);
+  const found = normalizeImdbId(row.imdbId);
+  return !requested || !found || requested === found;
 }
 
 function matchesRequestedSeason(row, context) {
