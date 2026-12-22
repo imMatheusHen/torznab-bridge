@@ -702,7 +702,7 @@ async function searchWithBetorPrimary(options, orderedSources, resultsBySource) 
   let betorRows = [];
   try {
     betorRows = await searchSourceRowsSafely(SOURCE_BETOR, options);
-    if (!betorRows.length) startStremioFallback('betor_empty');
+    startStremioFallback(betorRows.length ? 'betor_complete' : 'betor_empty');
   } catch (error) {
     betorError = error;
     startStremioFallback('betor_failed');
