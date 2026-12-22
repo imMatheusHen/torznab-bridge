@@ -195,7 +195,12 @@ export const CONFIGURE_PAGE_CLIENT_SCRIPT = `  <script>
         const inconclusive = ['pending', 'busy'].includes(history.lastOutcome);
         setText(document, '[data-detour-count="' + provider.id + '"]', inconclusive ? '—' : (history.lastCount ?? '—'));
         setText(document, '[data-detour-duration="' + provider.id + '"]', inconclusive ? '—' : formatLatency(history.lastDurationMs));
-        setText(document, '[data-detour-source="' + provider.id + '"]', labelDetourSource(history.lastSource));
+        setText(document, '[data-detour-source="' + provider.id + '"]',
+          history.lastAccessMode === 'betor_index' ? 'BeTor · site direto bloqueado' : labelDetourSource(history.lastSource));
+        const requests = Number.isInteger(history.lastSiteRequestCount)
+          ? history.lastSiteRequestCount + ' requisição(ões) · ' + Math.round((history.lastSiteHtmlBytes || 0) / 1024) + ' KiB de HTML'
+          : '—';
+        setText(document, '[data-detour-requests="' + provider.id + '"]', requests);
         setText(document, '[data-detour-last-query="' + provider.id + '"]', history.lastSearchQuery || 'Nenhum teste');
         setText(document, '[data-detour-last-at="' + provider.id + '"]', provider.lastCheckAt ? formatRelativeTime(provider.lastCheckAt) : '—');
         setText(document, '[data-detour-error="' + provider.id + '"]', describeProviderOutcome(history));
@@ -205,6 +210,7 @@ export const CONFIGURE_PAGE_CLIENT_SCRIPT = `  <script>
     function describeProviderOutcome(history) {
       if (history.lastError) return history.lastError;
       if (history.lastOutcome === 'no_results') return 'Sem resultados; resposta válida';
+      if (history.lastAccessMode === 'betor_index') return 'Consulta pelo índice público do BeTor';
       if (history.lastOutcome === 'success') return 'Sem falhas';
       if (history.lastOutcome === 'pending') return 'Busca ainda em andamento';
       if (history.lastOutcome === 'busy') return 'Limite de concorrência atingido';

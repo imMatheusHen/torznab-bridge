@@ -12,7 +12,7 @@ import { getAdapterConfiguration } from '../runtimeConfig.js';
 import { buildDetourProviderQuery } from './query.js';
 
 const PROVIDER_RECOVERY_WINDOW_MS = 15 * 60 * 1000;
-const PROVIDER_RESPONSE_WAIT_MS = 6000;
+const PROVIDER_RESPONSE_WAIT_MS = 10000;
 
 let defaultService;
 
@@ -47,6 +47,8 @@ export async function searchDetourReleaseRows(options = {}) {
       type,
       imdbId: options.imdbId,
       season: options.season,
+      searchTitle: options.searchTitle,
+      requestedEpisode: options.episode,
       episode: undefined,
       responseWaitMs: PROVIDER_RESPONSE_WAIT_MS,
     })
@@ -167,7 +169,8 @@ export function getDetourRuntimeStatus() {
       enabled: selected,
       state: selected ? provider.state : 'disabled',
       status,
-      statusLabel: getProviderStatusLabel(status, provider.history.lastOutcome),
+      statusLabel: status === 'unstable' && provider.history.lastVerifiedAccessMode === 'betor_index'
+        ? 'Via BeTor' : getProviderStatusLabel(status, provider.history.lastOutcome),
       lastCheckAt: provider.history.lastVerifiedAt,
       circuit: provider.circuit,
       history: provider.history,
@@ -196,6 +199,7 @@ function deriveProviderStatus(selected, circuitState, history = {}, now = Date.n
   if (circuitState === 'half-open') return 'unstable';
   if (['pending', 'busy'].includes(history.lastOutcome)) return 'unstable';
   if (!history.lastVerifiedAt) return 'unknown';
+  if (history.lastVerifiedAccessMode === 'betor_index') return 'unstable';
 
   if (['success', 'no_results'].includes(history.lastVerifiedOutcome)) {
     const lastFailureAt = Date.parse(history.lastFailureAt || '');

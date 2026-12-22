@@ -39,7 +39,7 @@ import {
   isTemporaryDetourError,
   DETOUR_SOURCE,
 } from './detour/index.js';
-import { buildDetourSearchOptions } from './detour/query.js';
+import { buildDetourSearchOptions, resolveDetourSearchOptions } from './detour/query.js';
 import {
   getSourceMode,
   SOURCE_BETOR,
@@ -340,15 +340,20 @@ async function searchReleaseRows(options) {
   const allowedProviders = buildAllowedProviderSet(options.providers);
   const resultsBySource = new Map();
 
-  let betorRows = [];
-  if (orderedSources.includes(SOURCE_BETOR)) {
-    betorRows = await searchWithBetorPrimary(options, orderedSources, resultsBySource);
-    resultsBySource.set(SOURCE_BETOR, betorRows);
-  }
+  const earlyDetourOptions = orderedSources.includes(SOURCE_DETOUR)
+    ? buildDetourSearchOptions(options, []) : undefined;
+  const betorPromise = orderedSources.includes(SOURCE_BETOR)
+    ? searchWithBetorPrimary(options, orderedSources, resultsBySource) : Promise.resolve([]);
+  const detourPromise = earlyDetourOptions
+    ? searchSourceRowsTolerantly(SOURCE_DETOUR, earlyDetourOptions) : Promise.resolve(undefined);
+  const [betorRows, earlyDetourRows] = await Promise.all([betorPromise, detourPromise]);
+  if (orderedSources.includes(SOURCE_BETOR)) resultsBySource.set(SOURCE_BETOR, betorRows);
+  if (earlyDetourRows) resultsBySource.set(SOURCE_DETOUR, earlyDetourRows);
 
   const remainingSources = orderedSources.filter(source => !resultsBySource.has(source));
   if (remainingSources.length) {
-    const detourOptions = buildDetourSearchOptions(options, betorRows);
+    const detourOptions = remainingSources.includes(SOURCE_DETOUR)
+      ? await resolveDetourSearchOptions(options, betorRows) : undefined;
     const sourceRows = await Promise.all(remainingSources.map(source => {
       if (source === SOURCE_DETOUR && !detourOptions) {
         console.info('[search:detour] Busca ignorada: não foi possível resolver um título textual confiável.');
@@ -697,6 +702,7 @@ async function searchWithBetorPrimary(options, orderedSources, resultsBySource) 
   let betorRows = [];
   try {
     betorRows = await searchSourceRowsSafely(SOURCE_BETOR, options);
+    startStremioFallback(betorRows.length ? 'betor_complete' : 'betor_empty');
   } catch (error) {
     betorError = error;
     startStremioFallback('betor_failed');

@@ -3,6 +3,8 @@ import magnet from 'magnet-uri';
 import titleParser from 'parse-torrent-title';
 import * as cheerio from 'cheerio';
 import { SOURCE_BETOR } from './source.js';
+import { searchBetorIndex, checkBetorSearchHealth } from './betorSearch.js';
+import { resolveTitleMetadata } from './titleMetadata.js';
 
 const BETOR_BASE_URL = (process.env.TORZNAB_BETOR_URL || 'https://catalogo.betor.top').replace(/\/$/, '');
 const BETOR_TIMEOUT = parseInt(process.env.TORZNAB_BETOR_TIMEOUT_MS || '12000', 10);
@@ -67,6 +69,10 @@ export function getBetorRuntimeStatus() {
 }
 
 export async function checkBetorHealth() {
+  if (!process.env.TORZNAB_BETOR_URL) {
+    await checkBetorSearchHealth();
+    return;
+  }
   await fetchHtmlWithRetry({
     path: '/',
     logKey: 'health',
@@ -111,10 +117,12 @@ async function runBetorSearch(searchKey, options, cachedEntry) {
   const attemptContext = beginCircuitRequest();
 
   try {
+    const controller = new AbortController();
     const rows = await withTimeout(
-        performBetorSearch(searchKey, options),
+        performBetorSearch(searchKey, options, controller.signal),
         BETOR_TOTAL_TIMEOUT_MS,
         createTemporaryBetorError(undefined, 'timeout_total', { searchKey }),
+        () => controller.abort(),
     );
     const filteredRows = applySearchFilters(rows, options).slice(0, options.limit || 100);
     cacheSearchResult(searchKey, filteredRows);
@@ -150,7 +158,23 @@ async function runBetorSearch(searchKey, options, cachedEntry) {
   }
 }
 
-async function performBetorSearch(searchKey, options) {
+async function performBetorSearch(searchKey, options, signal) {
+  if (!process.env.TORZNAB_BETOR_URL) {
+    try {
+      let rows = await searchBetorIndex(options, { signal });
+      if (!rows.length && options.imdbId) {
+        const type = options.type === 'movie' ? 'movie'
+          : (options.types?.includes('series') || Number.isInteger(options.season) ? 'series' : undefined);
+        const meta = await resolveTitleMetadata(options.imdbId, type);
+        if (meta?.tmdbId) {
+          rows = await searchBetorIndex({ ...options, tmdbId: meta.tmdbId, searchTitle: options.query || meta.name }, { signal });
+        }
+      }
+      return rows;
+    } catch (error) {
+      throw classifyRetryableError(error).error;
+    }
+  }
   const {
     type,
     types = [],
@@ -655,9 +679,12 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
 }
 
-function withTimeout(promise, timeoutMs, timeoutError) {
+function withTimeout(promise, timeoutMs, timeoutError, onTimeout) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(timeoutError), timeoutMs);
+    const timer = setTimeout(() => {
+      reject(timeoutError);
+      onTimeout?.();
+    }, timeoutMs);
     promise
         .then(value => {
           clearTimeout(timer);

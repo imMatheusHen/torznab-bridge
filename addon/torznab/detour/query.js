@@ -1,5 +1,6 @@
 import titleParser from 'parse-torrent-title';
 import { normalizeImdbId } from '../release.js';
+import { resolveTitleMetadata, resolveLocalizedTitle } from '../titleMetadata.js';
 import { PROVIDER_HDRTORRENT } from './constants.js';
 
 /**
@@ -35,6 +36,23 @@ export function buildDetourSearchOptions(options = {}, betorRows = []) {
     season,
     episode,
   };
+}
+
+export async function resolveDetourSearchOptions(
+  options = {}, betorRows = [], resolveMetadata = resolveTitleMetadata, resolveLocalized = resolveLocalizedTitle,
+) {
+  const existing = buildDetourSearchOptions(options, []);
+  if (existing || !normalizeImdbId(options.imdbId)) return existing;
+
+  const type = options.type === 'movie' ? 'movie'
+    : (options.types?.includes('series') || options.types?.includes('anime') || options.season ? 'series' : undefined);
+  const metadata = await resolveMetadata(normalizeImdbId(options.imdbId), type);
+  if (metadata) {
+    const localized = await resolveLocalized(metadata);
+    const resolved = buildDetourSearchOptions({ ...options, type: metadata.type, query: localized || metadata.name }, []);
+    if (resolved) return resolved;
+  }
+  return buildDetourSearchOptions(options, betorRows);
 }
 
 /**
