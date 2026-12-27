@@ -12,7 +12,6 @@ export const PROVIDERS = {
     hosts: ['hdrtorrents.net', 'hdrtorrent.com'],
     searchPath: '/index.php',
     searchParam: 'busca',
-    fallbackSearchPaths: ['/'],
     listingSelectors: [
       'div.col a.media-card-link[href]',
       'div.capa-img h2 a[href]',
@@ -33,7 +32,6 @@ export const PROVIDERS = {
     hosts: ['comando1.com', 'comando.la', 'comandotorrents.to'],
     searchPath: '/',
     searchParam: 's',
-    fallbackSearchPaths: [],
     listingSelectors: [
       'article header h2.entry-title a[href]',
       'h2.entry-title a[href]',
@@ -132,10 +130,8 @@ export function buildProviderSearchUrl(providerId, query, baseUrl) {
   return buildSearchUrl(baseUrl || provider.baseUrl, query, providerId);
 }
 
-export function buildProviderFallbackUrls(providerId, baseUrl) {
+export function buildProviderRecentUrl(providerId, baseUrl) {
   const provider = getProviderConfig(providerId);
   const root = validateProviderUrl(baseUrl || provider.baseUrl, providerId);
-  return (provider.fallbackSearchPaths || []).map(path =>
-    validateProviderUrl(new URL(path, root).toString(), providerId).toString()
-  );
+  return validateProviderUrl(new URL('/', root).toString(), providerId).toString();
 }

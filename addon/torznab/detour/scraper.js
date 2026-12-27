@@ -5,7 +5,7 @@ import {
   DEFAULT_PROVIDER_ID,
   getProviderConfig,
   buildProviderSearchUrl,
-  buildProviderFallbackUrls,
+  buildProviderRecentUrl,
 } from './constants.js';
 import { fetchProviderHtml } from './client.js';
 import { normalizeImdbId } from '../release.js';
@@ -35,7 +35,8 @@ export async function scrapeProvider(options = {}) {
 }
 
 function createContext(options) {
-  const query = String(options.query || '').trim();
+  const mode = options.mode === 'recent' ? 'recent' : 'search';
+  const query = mode === 'recent' ? 'Recentes' : String(options.query || '').trim();
   const startedAt = performance.now();
   let providerId = options.providerId || DEFAULT_PROVIDER_ID;
   let provider;
@@ -50,7 +51,11 @@ function createContext(options) {
 
   const context = {
     query,
-    type: options.type === 'series' ? 'series' : 'movie',
+    matchQuery: String(options.searchTitle || '').trim() || stripSearchSeason(query),
+    mode,
+    type: mode === 'recent'
+      ? (['movie', 'series'].includes(options.type) ? options.type : undefined)
+      : (options.type === 'series' ? 'series' : 'movie'),
     startedAt,
     providerId,
     providerName: provider?.name || providerId,
@@ -88,15 +93,15 @@ function createContext(options) {
     rows: [],
     terminalOutcome: null,
     searchUrl: null,
-    fallbackUrls: [],
     baseError: false,
     configError: providerError,
   };
 
   try {
     if (!provider) throw Object.assign(new Error('UNKNOWN_PROVIDER'), { code: 'UNKNOWN_PROVIDER' });
-    context.searchUrl = buildProviderSearchUrl(providerId, query, context.baseUrl);
-    context.fallbackUrls = buildProviderFallbackUrls(providerId, context.baseUrl);
+    context.searchUrl = mode === 'recent'
+      ? buildProviderRecentUrl(providerId, context.baseUrl)
+      : buildProviderSearchUrl(providerId, query, context.baseUrl);
   } catch (error) {
     context.baseError = true;
     context.configError = error?.code || 'INVALID_BASE_URL';
@@ -105,37 +110,16 @@ function createContext(options) {
 }
 
 async function runSearch(context) {
-  let selected = await loadListing(context, context.searchUrl, 'text_search');
+  const stage = context.mode === 'recent' ? 'recent_listing' : 'text_search';
+  const selected = await loadListing(context, context.searchUrl, stage);
   if (selected.outcome) return finishResult(context, selected.outcome);
-
-  if (!selected.listing.recognizable) {
-    // If search page is not recognizable, try fallbacks if available
-    for (const url of context.fallbackUrls.slice(0, 1)) {
-      const fallback = await loadListing(context, url, 'homepage_fallback');
-      if (fallback.outcome) return finishResult(context, fallback.outcome);
-      selected = fallback;
-      if (fallback.listing.recognizable && fallback.relevant.length > 0) {
-        break;
-      }
-    }
-  }
 
   context.counts.relevantEntries = selected.relevant.length;
   if (!selected.listing.recognizable) {
-    const code = selected.stage === 'homepage_fallback'
-      ? 'UNRECOGNIZED_FALLBACK_LISTING'
-      : 'UNRECOGNIZED_SEARCH_PAGE';
-    context.errors.push({ code });
-    return finishResult(context, selected.stage === 'homepage_fallback' ? 'inconclusive' : 'unrecognized');
+    context.errors.push({ code: 'UNRECOGNIZED_LISTING', stage });
+    return finishResult(context, 'unrecognized');
   }
-
-  if (!selected.relevant.length) {
-    if (selected.stage === 'homepage_fallback') {
-      context.errors.push({ code: 'LIMITED_FALLBACK_INCOMPLETE' });
-      return finishResult(context, 'inconclusive');
-    }
-    return finishResult(context, 'no_results');
-  }
+  if (!selected.relevant.length) return finishResult(context, 'no_results');
 
   await collectDetailPages(context, selected.relevant);
   const outcome = context.terminalOutcome
@@ -158,7 +142,7 @@ async function loadListing(context, url, stage) {
   });
 
   context.metrics.requests.push(...tagRequests(response.requests, stage));
-  if (stage === 'text_search') {
+  if (stage === 'text_search' || stage === 'recent_listing') {
     context.metrics.searchLoadMs = response.loadMs == null ? null : response.loadMs;
   } else {
     context.metrics.fallbackLoadMs += response.loadMs || 0;
@@ -169,7 +153,7 @@ async function loadListing(context, url, stage) {
     return { outcome: classifyErrorOutcome(response.error.code) };
   }
 
-  if (isBlockedResponse(response.statusCode, response.body)) {
+  if (response.challenged || isBlockedResponse(response.statusCode, response.body)) {
     context.errors.push({ code: 'BLOCKED', statusCode: response.statusCode, stage });
     return { outcome: 'blocked' };
   }
@@ -180,14 +164,15 @@ async function loadListing(context, url, stage) {
   }
 
   const listingParseStart = performance.now();
-  const listing = extractProviderListing(response.body, context.providerId, url);
+  const listing = extractProviderListing(response.body, context.providerId, response.finalUrl || url);
   context.metrics.parseMs += performance.now() - listingParseStart;
   context.counts.listingEntries += listing.entries.length;
 
-  const relevant = listing.entries.filter(entry =>
-    isListingSeasonCompatible(entry.title, context.season)
-      && isRelevantTitleMatch(context.query, entry.title)
-  );
+  const relevant = listing.entries.filter(entry => {
+    if (context.mode === 'recent') return !context.type || !entry.type || entry.type === context.type;
+    return isListingSeasonCompatible(entry.title, context.season)
+      && isRelevantTitleMatch(context.matchQuery, entry.title);
+  });
 
   return { listing, relevant, stage };
 }
@@ -224,7 +209,7 @@ async function collectDetailPages(context, relevantEntries) {
       continue;
     }
 
-    if (isBlockedResponse(response.statusCode, response.body)) {
+    if (response.challenged || isBlockedResponse(response.statusCode, response.body)) {
       context.errors.push({ code: 'BLOCKED', statusCode: response.statusCode, stage: 'detail' });
       context.terminalOutcome = 'blocked';
       return;
@@ -241,8 +226,8 @@ async function collectDetailPages(context, relevantEntries) {
       providerId: context.providerId,
       providerUrl: entry.url,
       listingTitle: entry.title,
-      type: context.type,
-      query: context.query,
+      type: context.mode === 'recent' ? entry.type : context.type,
+      query: context.mode === 'recent' ? undefined : context.query,
       season: context.season,
       episode: context.episode,
     });
@@ -253,6 +238,7 @@ async function collectDetailPages(context, relevantEntries) {
     context.counts.duplicates += parsed.duplicateMagnets;
 
     for (const row of parsed.results.filter(row => matchesRequestedSeason(row, context))) {
+      if (context.mode === 'recent' && context.type && row.type !== context.type) continue;
       if (!matchesRequestedImdb(row, context)) {
         context.counts.rejectedIdentity += 1;
         continue;
@@ -275,11 +261,15 @@ async function collectDetailPages(context, relevantEntries) {
 
 function finishResult(context, outcome) {
   context.metrics.totalMs = performance.now() - context.startedAt;
+  context.counts.validRows = context.rows.length;
   return {
     query: context.query,
     type: context.type,
     providerId: context.providerId,
     providerName: context.providerName,
+    accessMode: 'direct',
+    directStatus: outcome === 'blocked' ? 'blocked' : undefined,
+    mode: context.mode,
     outcome,
     rows: context.rows,
     metrics: {
@@ -330,6 +320,14 @@ export function normalizeDetailPageLimit(value) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return DEFAULT_DETAIL_LIMIT;
   return Math.max(1, Math.min(5, Math.floor(parsed)));
+}
+
+function stripSearchSeason(query) {
+  return String(query || '')
+    .replace(/\s+S\d{1,2}(?:E\d{1,3})?\b.*$/i, '')
+    .replace(/\s+\d{1,2}\s*(?:ª|º|a)?\s*(?:temporada|season)\b.*$/i, '')
+    .replace(/\s+(?:temporada|season)\s*\d{1,2}\b.*$/i, '')
+    .trim();
 }
 
 function isListingSeasonCompatible(title, requestedSeason) {

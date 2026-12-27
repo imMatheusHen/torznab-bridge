@@ -1,7 +1,7 @@
 import titleParser from 'parse-torrent-title';
 import { normalizeImdbId } from '../release.js';
 import { resolveTitleMetadata, resolveLocalizedTitle } from '../titleMetadata.js';
-import { PROVIDER_HDRTORRENT } from './constants.js';
+import { PROVIDER_COMANDO, PROVIDER_HDRTORRENT } from './constants.js';
 
 /**
  * Build a provider query from Torznab text or from the title already resolved
@@ -9,6 +9,10 @@ import { PROVIDER_HDRTORRENT } from './constants.js';
  * season, so a season pack can match the requested episode.
  */
 export function buildDetourSearchOptions(options = {}, betorRows = []) {
+  if (options.recent) {
+    const type = recentType(options);
+    return { ...options, mode: 'recent', type, query: 'Recentes' };
+  }
   const textCoordinates = extractSeriesCoordinates(options.query);
   const season = toPositiveInteger(options.season) || textCoordinates.season;
   const episode = toPositiveInteger(options.episode) || textCoordinates.episode;
@@ -56,18 +60,28 @@ export async function resolveDetourSearchOptions(
 }
 
 /**
- * HDRTorrent indexes Brazilian season names better than Sxx notation. Keep
- * the existing query for other providers, whose search syntax differs.
+ * HDRTorrent indexes localized season names. Comando uses WordPress text
+ * search, so season filtering happens on the returned listings.
  */
 export function buildDetourProviderQuery(providerId, options = {}) {
   const query = String(options.query || '').trim();
   const season = toPositiveInteger(options.season);
-  if (providerId !== PROVIDER_HDRTORRENT || options.type !== 'series' || season === undefined) {
-    return query;
-  }
+  if (options.type !== 'series' || season === undefined) return query;
 
   const title = String(options.searchTitle || '').trim() || stripSeasonSuffix(query);
-  return title ? `${title} ${season}ª Temporada`.slice(0, 200) : query;
+  if (!title) return query;
+  if (providerId === PROVIDER_HDRTORRENT) return `${title} ${season}ª Temporada`.slice(0, 200);
+  if (providerId === PROVIDER_COMANDO) return title.slice(0, 200);
+  return query;
+}
+
+function recentType(options) {
+  if (options.type === 'movie') return 'movie';
+  if (options.type === 'series' || options.types?.includes('series')) return 'series';
+  const categories = Array.isArray(options.categories) ? options.categories : [];
+  const movies = categories.some(category => String(category).startsWith('2'));
+  const series = categories.some(category => String(category).startsWith('5'));
+  return movies === series ? undefined : (movies ? 'movie' : 'series');
 }
 
 function extractSeriesCoordinates(value) {

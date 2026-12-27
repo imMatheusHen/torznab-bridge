@@ -318,12 +318,14 @@ function buildSearchOptions(action, query) {
   const episode = normalizeEpisodeNumber(query.ep);
   const categories = parseCategories(query.cat);
   const types = action === 'tvsearch' ? ['series', 'anime'] : [];
+  const textQuery = normalizeTextQuery(action, query);
 
   return {
     type: action === 'movie' ? 'movie' : undefined,
     types,
     imdbId,
-    query: normalizeTextQuery(action, query),
+    query: textQuery,
+    recent: !textQuery && !imdbId && season === undefined && episode === undefined,
     year: query.year,
     season,
     episode,
