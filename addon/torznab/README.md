@@ -57,12 +57,16 @@ Resultados com IMDb diferente do solicitado são descartados. A seção de
 provedores mostra a quantidade de requisições e o HTML recebido na última
 consulta ao site.
 
-O Comando usa acesso direto enquanto estiver disponível. Se o site responder
-com uma verificação de acesso, o bridge aguarda antes de tentar novamente e
-consulta os registros do Comando no índice público do BeTor. A interface
-identifica esse modo como “Via BeTor”. A cobertura depende do que estiver
-indexado e pode ser menor que a do site. O bridge não contorna verificações
-de acesso.
+O Comando consulta diretamente a busca e as páginas de detalhes de
+`comando1.com`. Se a busca receber uma verificação de acesso, o resultado é
+reportado como bloqueado. O Detour não consulta o índice do BeTor para substituir
+resultados do Comando. A home pública pode continuar disponível durante esse bloqueio.
+
+Consultas Torznab sem título nem IMDb usam a listagem recente da home dos
+provedores Detour habilitados. A leitura é limitada às páginas de detalhes
+configuradas, com três por padrão. Consultas de filme ou série filtram pelos
+metadados da listagem e dos detalhes. A busca textual e os recentes mantêm
+circuitos de bloqueio separados, pois a home pode continuar acessível.
 
 O [BeTor Search](https://github.com/betorbr/betor-search) documenta os filtros
 e o formato da API. O catálogo pode conter registros sem identificadores ou
