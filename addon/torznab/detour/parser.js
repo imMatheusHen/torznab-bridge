@@ -2,12 +2,12 @@ import * as cheerio from 'cheerio';
 import magnetUri from 'magnet-uri';
 import titleParser from 'parse-torrent-title';
 import {
-  DEFAULT_BASE_URL,
   DEFAULT_PROVIDER_ID,
   DETOUR_SOURCE,
   getProviderConfig,
-  validateProviderUrl,
 } from './constants.js';
+import { extractDetailMetadata, parseYear } from './detailMetadata.js';
+export { extractProviderListing } from './listing.js';
 
 const MAX_MAGNET_CANDIDATES_PER_DETAIL = 200;
 const MAX_MAGNET_URL_CHARS = 4096;
@@ -19,84 +19,10 @@ const PROMOTIONAL_TITLE_WORDS = new Set([
   'torrent', 'torrents', 'url', 'link',
 ]);
 
-const FIELD_LABELS = new Map([
-  ['titulo-original', 'originalTitle'],
-  ['nome-original', 'originalTitle'],
-  ['titulo', 'originalTitle'],
-  ['titulo-traduzido', 'translatedTitle'],
-  ['nome-traduzido', 'translatedTitle'],
-  ['titilo-original', 'originalTitle'],
-  ['lancamento', 'year'],
-  ['ano-de-lancamento', 'year'],
-  ['estreia-em', 'year'],
-  ['ano', 'year'],
-  ['qualidade', 'quality'],
-  ['qualidade-de-video', 'quality'],
-  ['qualidade-do-audio', 'audioQuality'],
-  ['resolucao-qualidade', 'quality'],
-  ['idioma', 'languages'],
-  ['idiomas', 'languages'],
-  ['audio', 'languages'],
-  ['idioma-audio', 'languages'],
-  ['tamanho', 'size'],
-  ['tamanho-do-arquivo', 'size'],
-  ['genero', 'genre'],
-  ['generos', 'genre'],
-  ['imdb', 'imdb'],
-  ['formato', 'format'],
-  ['formato-do-arquivo', 'format'],
-]);
-
 const STOP_WORDS = new Set([
   'a', 'an', 'and', 'as', 'da', 'das', 'de', 'do', 'dos', 'e', 'o', 'os', 'the',
   'em', 'um', 'uma', 'para', 'com', 'no', 'na', 'nos', 'nas', 'por', 'of', 'in', 'to', 'for',
 ]);
-
-export function extractProviderListing(html, providerId = DEFAULT_PROVIDER_ID, baseUrl) {
-  const provider = getProviderConfig(providerId);
-  const rootUrl = baseUrl || provider.baseUrl;
-  const $ = cheerio.load(html || '');
-  let nodes = [];
-  for (const selector of provider.listingSelectors) {
-    nodes = $(selector).toArray();
-    if (nodes.length) break;
-  }
-
-  const entries = [];
-  const seenUrls = new Set();
-  for (const node of nodes) {
-    const anchor = $(node);
-    const title = normalizeSpace(
-      anchor.attr('title')
-      || anchor.text()
-      || anchor.attr('aria-label')
-      || anchor.find('img[alt]').first().attr('alt')
-      || '',
-    );
-    const href = String(anchor.attr('href') || '').trim();
-    if (!title || !href) continue;
-    let url;
-    try {
-      url = validateProviderUrl(new URL(href, rootUrl).toString(), providerId).toString();
-    } catch {
-      continue;
-    }
-    if (seenUrls.has(url)) continue;
-    seenUrls.add(url);
-    entries.push({ title, url });
-  }
-
-  const bodyText = normalizeSpace($('body').text()).toLowerCase();
-  const hasEmptyMarker = Boolean(
-    $('div.empty-state').length
-    || /nenhum conte[uú]do encontrado|nenhum resultado|n[aã]o encontramos|no results|sem resultados/i.test(bodyText)
-  );
-  const recognizable = Boolean(
-    provider.listingMarkers.some(selector => $(selector).length)
-    || hasEmptyMarker,
-  );
-  return { entries, recognizable, empty: entries.length === 0 && hasEmptyMarker };
-}
 
 export function scoreTitleMatch(query, title) {
   const queryTokens = titleTokens(query);
@@ -133,14 +59,12 @@ export function parseProviderDetailHtml(html, options = {}) {
   const $ = cheerio.load(html || '');
 
   const rawTitle = firstText($, provider.titleSelectors) || normalizeSpace(listingTitle);
-  const fields = extractInfoFields($, provider.infoSelectors);
-  const jsonLd = extractJsonLd($);
+  const { fields, jsonLd, imdbId } = extractDetailMetadata($, provider);
   const titleData = parseTorrentTitle(rawTitle || listingTitle);
 
   const seriesEvidence = isSeriesEvidence(rawTitle, listingTitle, fields, jsonLd, options.type);
   const type = seriesEvidence ? 'series' : (options.type === 'series' ? 'series' : 'movie');
 
-  const imdbId = extractImdbId($, fields, jsonLd, provider.imdbSelectors);
   const year = parseYear(fields.year)
     || parseYear(titleData.year)
     || parseYear(jsonLd?.copyrightYear)
@@ -281,7 +205,14 @@ function normalizeReleaseRow(decoded, magnetUrl, optionText, context) {
     context.listingTitle,
   );
 
+  const episodeRange = extractEpisodeRange(optionText, decoded.name);
+  if (episodeRange) {
+    seasonEpisode.episode = episodeRange[0];
+    seasonEpisode.lastEpisode = episodeRange[1];
+  }
+
   const isSeasonPack = type === 'series'
+    && !episodeRange
     && seasonEpisode.season != null
     && (seasonEpisode.episode == null || /\b(?:completa|complete|pack)\b/i.test(optionText));
 
@@ -323,7 +254,7 @@ function normalizeReleaseRow(decoded, magnetUrl, optionText, context) {
     languages: languages.slice(0, MAX_LANGUAGES),
     language: languages.join(', '),
     imdbSeason: type === 'series' ? seasonEpisode.season : undefined,
-    imdbEpisode: type === 'series' && !isSeasonPack && !hasMultipleExplicitEpisodes(decoded.name)
+    imdbEpisode: type === 'series' && !isSeasonPack && !episodeRange && !hasMultipleExplicitEpisodes(decoded.name)
       ? seasonEpisode.episode
       : undefined,
     isSeasonPack,
@@ -358,7 +289,8 @@ function buildReleaseTitle(context, decoded, optionText, quality, seasonEpisode,
     const s = String(seasonEpisode.season).padStart(2, '0');
     if (seasonEpisode.episode != null) {
       const e = String(seasonEpisode.episode).padStart(2, '0');
-      parts.push(`S${s}E${e}`);
+      const end = seasonEpisode.lastEpisode == null ? '' : `-${String(seasonEpisode.lastEpisode).padStart(2, '0')}`;
+      parts.push(`S${s}E${e}${end}`);
     } else if (!hasSeasonMarker) {
       parts.push(`S${s}`);
     }
@@ -413,6 +345,16 @@ function isPromotionalTitle(value) {
   return tokens.length > 0 && tokens.every((token) => PROMOTIONAL_TITLE_WORDS.has(token));
 }
 
+function extractEpisodeRange(...values) {
+  for (const value of values) {
+    const text = String(value || '').replace(/[._]+/g, ' ');
+    const match = text.match(/\bS\d{1,2}E(\d{1,3})-E?(\d{1,3})\b/i)
+      || text.match(/\b0?(\d{1,3})\s*(?:º|o|ª|a)?\s*(?:e|ao|a|até|-)\s*0?(\d{1,3})\s*(?:º|o|ª|a)?\s*(?:epis[oó]dios?|episodes?)\b/i);
+    if (match && Number(match[2]) > Number(match[1])) return [Number(match[1]), Number(match[2])];
+  }
+  return undefined;
+}
+
 function hasMultipleExplicitEpisodes(value) {
   const normalized = normalizeSpace(value).replace(/[._]+/g, ' ');
   return /\bS\d{1,2}E\d{1,3}(?:(?:-E?|E)\d{1,3})+/i.test(normalized)
@@ -430,129 +372,6 @@ function isSeriesEvidence(rawTitle, listingTitle, fields, jsonLd, requestedType)
     return true;
   }
   return false;
-}
-
-function extractInfoFields($, selectors) {
-  const fields = { languages: [] };
-  const selector = selectors.join(', ');
-  let currentField;
-
-  $(selector).each((_, node) => {
-    const html = String($(node).html() || '').replace(/<br\s*\/?>/gi, '\n');
-    const fragment = cheerio.load(html, null, false);
-    const lines = fragment.root().text().split(/\n+/).map(normalizeSpace).filter(Boolean);
-    for (const line of lines) {
-      const colonAt = line.indexOf(':');
-      if (colonAt > 0) {
-        const key = fieldKey(line.slice(0, colonAt));
-        if (key) {
-          currentField = key;
-          addFieldValue(fields, key, line.slice(colonAt + 1));
-          continue;
-        }
-      }
-      const label = fieldKey(line.replace(/:$/, ''));
-      if (label) {
-        currentField = label;
-        continue;
-      }
-      if (currentField) addFieldValue(fields, currentField, line);
-    }
-  });
-
-  return fields;
-}
-
-function addFieldValue(fields, field, value) {
-  const clean = normalizeSpace(value).replace(/^[:-]+/, '').trim();
-  if (!clean) return;
-  if (field === 'languages' || field === 'genre') {
-    const values = clean.split(/[,|/]/).map(normalizeSpace).filter(Boolean);
-    if (field === 'languages') fields.languages.push(...values);
-    else fields.genre = uniqueStrings([...(fields.genre || []), ...values]);
-    return;
-  }
-  if (field === 'year') {
-    const year = parseYear(clean);
-    if (year) fields.year = year;
-    return;
-  }
-  if (field === 'imdb') {
-    fields.imdb = clean;
-    return;
-  }
-  fields[field] = clean;
-}
-
-function fieldKey(value) {
-  const key = normalizeText(value).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  return FIELD_LABELS.get(key);
-}
-
-function extractImdbId($, fields, jsonLd, selectors = []) {
-  const structuredValues = Array.isArray(jsonLd?.sameAs) ? jsonLd.sameAs : [jsonLd?.sameAs];
-  for (const value of [fields.imdb, ...structuredValues]) {
-    const id = normalizeImdbReference(value);
-    if (id) return id;
-  }
-  for (const selector of selectors) {
-    let found;
-    $(selector).each((_, node) => {
-      found ||= normalizeImdbReference($(node).attr('href'));
-    });
-    if (found) return found;
-  }
-  return undefined;
-}
-
-function normalizeImdbReference(value) {
-  const text = String(value || '').trim();
-  if (!text) return undefined;
-  const looksLikeUri = /^(?:[a-z][a-z0-9+.-]*:|\/\/|\/|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[:/?#]|$))/i.test(text);
-  if (looksLikeUri) {
-    try {
-      const candidate = /^[a-z][a-z0-9+.-]*:/i.test(text) || text.startsWith('/')
-        ? text
-        : `https://${text}`;
-      const url = new URL(candidate, 'https://invalid-reference.local');
-      const host = url.hostname.toLowerCase();
-      if (!['http:', 'https:'].includes(url.protocol)
-        || (host !== 'imdb.com' && !host.endsWith('.imdb.com'))) return undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  const match = text.match(/\btt\d{7,}\b/i);
-  return match ? match[0].toLowerCase() : undefined;
-}
-
-function extractJsonLd($) {
-  for (const node of $('script[type="application/ld+json"]').toArray()) {
-    const raw = String($(node).text() || '').trim();
-    if (!raw || raw.length > 128 * 1024) continue;
-    try {
-      const parsed = JSON.parse(raw);
-      const found = findMovieOrSeries(parsed);
-      if (found) return found;
-    } catch {
-      // Ignore malformed structured data
-    }
-  }
-  return undefined;
-}
-
-function findMovieOrSeries(value) {
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findMovieOrSeries(item);
-      if (found) return found;
-    }
-    return undefined;
-  }
-  if (!value || typeof value !== 'object') return undefined;
-  const types = Array.isArray(value['@type']) ? value['@type'] : [value['@type']];
-  if (types.some(type => ['Movie', 'TVSeries'].includes(type))) return value;
-  return findMovieOrSeries(value['@graph']);
 }
 
 function extractSeasonEpisodeFromEvidence(...titles) {
@@ -600,7 +419,7 @@ function extractSeasonEpisode(title) {
 }
 
 function extractSizeFromText(text) {
-  const match = String(text || '').match(/([0-9]+(?:\.[0-9]+)?)\s*(GB|MB|TB|KB)\b/i);
+  const match = String(text || '').match(/([0-9]+(?:[.,][0-9]+)?)\s*(GB|MB|TB|KB)\b/i);
   return match ? parseSizeToBytes(match[0]) : 0;
 }
 
@@ -698,13 +517,6 @@ export function parseSizeToBytes(value) {
   return Math.round(Number(match[1]) * multipliers[match[2].toUpperCase()]);
 }
 
-function parseYear(value) {
-  const match = String(value || '').match(/\b(19\d{2}|20\d{2})\b/);
-  if (!match) return undefined;
-  const year = Number(match[1]);
-  return year >= 1888 && year <= new Date().getUTCFullYear() + 1 ? year : undefined;
-}
-
 function extractYearFromTitle(title) {
   const match = String(title || '').match(/\b(19\d{2}|20\d{2})\b/);
   return match ? parseYear(match[1]) : undefined;
@@ -732,7 +544,19 @@ function firstText($, selectors) {
 }
 
 function uniqueStrings(values) {
-  return [...new Set(values.map(value => normalizeSpace(value)).filter(Boolean))];
+  const aliases = {
+    portugues: 'Português',
+    portuguese: 'Português',
+    'pt br': 'Português',
+    ingles: 'Inglês',
+    english: 'Inglês',
+  };
+  return [...new Set(values.map(value => {
+    const text = normalizeSpace(value);
+    const key = normalizeText(text);
+    if (/^(?:dual audio|dublado|legendado)$/.test(key)) return '';
+    return aliases[key] || text;
+  }).filter(Boolean))];
 }
 
 export function isBlockedResponse(statusCode, body) {
@@ -741,6 +565,8 @@ export function isBlockedResponse(statusCode, body) {
   const title = normalizeText($('title').first().text());
   const text = normalizeText($('body').text()).slice(0, 12000);
   return title.includes('just a moment')
+    || title === 'um momento'
+    || (text.includes('verificacao de seguranca') && text.includes('nao e um bot'))
     || text.includes('verify you are human')
     || text.includes('checking your browser')
     || text.includes('cf chl')

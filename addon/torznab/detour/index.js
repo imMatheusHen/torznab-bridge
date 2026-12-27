@@ -32,18 +32,21 @@ export async function searchDetourReleaseRows(options = {}) {
     return tagSearchObservation([], 'inconclusive', 'Nenhum provedor Scraper habilitado.');
   }
 
-  const query = resolveSearchQuery(options);
+  const recent = options.mode === 'recent';
+  const query = recent ? 'Recentes' : resolveSearchQuery(options);
   if (!query) {
     return tagSearchObservation([], 'inconclusive', 'Consulta textual indisponível para o Scraper.');
   }
 
-  const type = options.type === 'movie' ? 'movie' : (options.types?.includes('series') || options.season ? 'series' : undefined);
+  const type = options.type === 'movie' ? 'movie'
+    : (options.type === 'series' || options.types?.includes('series') || options.season ? 'series' : undefined);
   const limit = options.limit || 100;
 
   const searchPromises = enabledProviders.map(providerId =>
     service.search({
       providerId,
-      query: buildDetourProviderQuery(providerId, { ...options, query }),
+      query: recent ? query : buildDetourProviderQuery(providerId, { ...options, query }),
+      mode: recent ? 'recent' : 'search',
       type,
       imdbId: options.imdbId,
       season: options.season,
@@ -169,10 +172,10 @@ export function getDetourRuntimeStatus() {
       enabled: selected,
       state: selected ? provider.state : 'disabled',
       status,
-      statusLabel: status === 'unstable' && provider.history.lastVerifiedAccessMode === 'betor_index'
-        ? 'Via BeTor' : getProviderStatusLabel(status, provider.history.lastOutcome),
+      statusLabel: getProviderStatusLabel(status, provider.history.lastOutcome, provider.circuit, provider.recentCircuit),
       lastCheckAt: provider.history.lastVerifiedAt,
       circuit: provider.circuit,
+      recentCircuit: provider.recentCircuit,
       history: provider.history,
     };
   });
@@ -199,7 +202,6 @@ function deriveProviderStatus(selected, circuitState, history = {}, now = Date.n
   if (circuitState === 'half-open') return 'unstable';
   if (['pending', 'busy'].includes(history.lastOutcome)) return 'unstable';
   if (!history.lastVerifiedAt) return 'unknown';
-  if (history.lastVerifiedAccessMode === 'betor_index') return 'unstable';
 
   if (['success', 'no_results'].includes(history.lastVerifiedOutcome)) {
     const lastFailureAt = Date.parse(history.lastFailureAt || '');
@@ -248,7 +250,13 @@ function buildProviderHealthMessage(status, counts) {
   return 'Sem busca ou teste real registrado nos provedores.';
 }
 
-function getProviderStatusLabel(status, outcome) {
+function getProviderStatusLabel(status, outcome, searchCircuit, recentCircuit) {
+  if (status !== 'disabled' && searchCircuit?.state === 'open' && searchCircuit.reason === 'blocked') {
+    return 'Busca bloqueada';
+  }
+  if (status !== 'disabled' && recentCircuit?.state === 'open' && recentCircuit.reason === 'blocked') {
+    return 'Recentes bloqueados';
+  }
   if (status === 'unstable' && outcome === 'pending') return 'Em andamento';
   if (status === 'unstable' && outcome === 'busy') return 'Fila ocupada';
   const labels = {

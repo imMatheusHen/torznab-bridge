@@ -51,6 +51,8 @@ export async function fetchProviderHtml(startUrl, options = {}) {
 
     return {
       statusCode: response.statusCode,
+      finalUrl: currentUrl,
+      challenged: String(response.headers?.['cf-mitigated'] || '').toLowerCase() === 'challenge',
       contentType: String(response.headers && response.headers['content-type'] || ''),
       body: response.body,
       requests,

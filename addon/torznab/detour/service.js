@@ -1,6 +1,5 @@
 import { TtlCache } from '../iptv/embedtv/cache.js';
-import { normalizeDetailPageLimit } from './scraper.js';
-import { createDetourScraper } from './comando.js';
+import { normalizeDetailPageLimit, scrapeProvider } from './scraper.js';
 import {
   DEFAULT_PROVIDER_ID,
   DETOUR_PROVIDERS,
@@ -22,7 +21,7 @@ const DEFAULT_PROBE_COOLDOWN_MS = 60 * 1000;
 
 export class DetourSearchService {
   constructor(options = {}) {
-    this.scrape = options.scrape || createDetourScraper();
+    this.scrape = options.scrape || scrapeProvider;
     this.clock = options.clock || (() => Date.now());
     this.maxTaskMs = positiveInteger(options.maxTaskMs, DEFAULT_MAX_TASK_MS);
     this.responseWaitMs = nonNegativeInteger(options.responseWaitMs, DEFAULT_RESPONSE_WAIT_MS);
@@ -65,8 +64,9 @@ export class DetourSearchService {
   }
 
   async search(options = {}) {
-    const query = String(options.query || '').trim();
-    const type = options.type === 'series' ? 'series' : 'movie';
+    const mode = options.mode === 'recent' ? 'recent' : 'search';
+    const query = mode === 'recent' ? 'Recentes' : String(options.query || '').trim();
+    const type = mode === 'recent' && !options.type ? undefined : (options.type === 'series' ? 'series' : 'movie');
     if (!query || query.length > 200) {
       return responseResult({ query, type, outcome: 'invalid_query', rows: [] });
     }
@@ -93,12 +93,14 @@ export class DetourSearchService {
       ...options,
       query,
       type,
+      mode,
       providerId,
       baseUrl,
       maxDetailPages: normalizeDetailPageLimit(options.maxDetailPages),
     };
 
     const key = canonicalSearchKey(taskOptions);
+    const circuitId = circuitKey(taskOptions);
     const cached = this.cache.peek(key);
 
     if (cached?.state === 'fresh' && !options.forceRefresh) {
@@ -122,7 +124,7 @@ export class DetourSearchService {
     if (cached?.state === 'stale' && !options.forceRefresh) {
       this.metrics.staleHits += 1;
       let refresh = 'already_inflight';
-      if (!this.getCircuitOpen(this.clock(), providerId)) {
+      if (!this.getCircuitOpen(this.clock(), circuitId)) {
         const scheduled = this.getOrScheduleTask(key, taskOptions);
         refresh = scheduled.task ? (scheduled.created ? 'scheduled' : 'already_inflight') : 'busy';
         if (!scheduled.task) this.metrics.rejectedBusy += 1;
@@ -147,13 +149,14 @@ export class DetourSearchService {
     }
 
     this.metrics.misses += 1;
-    if (this.getCircuitOpen(this.clock(), providerId)) {
-      const result = this.blockedCircuitResult(query, type, providerId);
+    if (this.getCircuitOpen(this.clock(), circuitId)) {
+      const result = this.blockedCircuitResult(query, type, circuitId);
       this.recordHistory(providerId, {
         query,
         outcome: 'blocked',
         count: 0,
         source: 'circuit_open',
+        error: 'CIRCUIT_OPEN',
       });
       return result;
     }
@@ -180,6 +183,7 @@ export class DetourSearchService {
         accessMode: waited.value.accessMode,
         directStatus: waited.value.directStatus,
         siteRequests: waited.value.metrics?.requests,
+        error: waited.value.errors?.[0]?.code,
         durationMs: scheduled.task.completionSource === 'network' ? Date.now() - startWaitAt : undefined,
       });
       return responseResult(waited.value, { cacheState: 'miss' });
@@ -354,6 +358,7 @@ export class DetourSearchService {
         name: config.name,
         state: circuit.state,
         circuit,
+        recentCircuit: this.describeCircuit(circuitKey({ providerId, mode: 'recent' }), now),
         history,
       };
     }
@@ -407,12 +412,13 @@ export class DetourSearchService {
       this.expireTask(task);
       return;
     }
-    const circuit = this.getCircuit(task.options.providerId);
-    if (this.getCircuitOpen(this.clock(), task.options.providerId)) {
+    const circuitId = circuitKey(task.options);
+    const circuit = this.getCircuit(circuitId);
+    if (this.getCircuitOpen(this.clock(), circuitId)) {
       this.finishQueuedTask(task, this.blockedCircuitResult(
         task.options.query,
         task.options.type,
-        task.options.providerId,
+        circuitId,
       ), 'circuit_open');
       return;
     }
@@ -421,7 +427,7 @@ export class DetourSearchService {
         this.finishQueuedTask(task, this.blockedCircuitResult(
           task.options.query,
           task.options.type,
-          task.options.providerId,
+          circuitId,
         ));
         return;
       }
@@ -559,11 +565,12 @@ export class DetourSearchService {
         this.expireTask(next);
         continue;
       }
-      if (this.getCircuitOpen(this.clock(), next.options.providerId)) {
+      const circuitId = circuitKey(next.options);
+      if (this.getCircuitOpen(this.clock(), circuitId)) {
         this.finishQueuedTask(next, this.blockedCircuitResult(
           next.options.query,
           next.options.type,
-          next.options.providerId,
+          circuitId,
         ), 'circuit_open');
         continue;
       }
@@ -572,8 +579,8 @@ export class DetourSearchService {
   }
 
   recordOutcome(key, result, task) {
-    const providerId = task?.options.providerId || DEFAULT_PROVIDER_ID;
-    const circuit = this.getCircuit(providerId);
+    const circuitId = circuitKey(task?.options);
+    const circuit = this.getCircuit(circuitId);
 
     if (isBlockedResult(result)) {
       const blockedCode = getBlockedCode(result);
@@ -589,14 +596,14 @@ export class DetourSearchService {
     }
 
     if (result.outcome === 'success' && result.rows.length > 0) {
-      this.resetCircuit(providerId);
+      this.resetCircuit(circuitId);
       this.cache.set(key, cacheableSnapshot(result));
       this.metrics.completed += 1;
       return;
     }
 
     if (result.outcome === 'no_results' && result.rows.length === 0) {
-      this.resetCircuit(providerId);
+      this.resetCircuit(circuitId);
       this.cache.set(key, cacheableSnapshot(result));
       this.metrics.noResults += 1;
       return;
@@ -654,7 +661,7 @@ export class DetourSearchService {
   }
 
   recordTransientFailure(result, task) {
-    const circuit = this.getCircuit(task?.options.providerId || DEFAULT_PROVIDER_ID);
+    const circuit = this.getCircuit(circuitKey(task?.options));
     const now = this.clock();
     circuit.consecutiveFailures += 1;
     circuit.lastFailureAt = now;
@@ -710,6 +717,7 @@ export function createDetourSearchService(options = {}) {
 
 export function canonicalSearchKey({
   providerId = DEFAULT_PROVIDER_ID,
+  mode = 'search',
   type,
   query,
   imdbId,
@@ -732,13 +740,19 @@ export function canonicalSearchKey({
   return JSON.stringify([
     providerId,
     normalizedOrigin,
-    type === 'series' ? 'series' : 'movie',
+    mode === 'recent' ? 'recent' : 'search',
+    mode === 'recent' && !type ? 'all' : (type === 'series' ? 'series' : 'movie'),
     normalizeText(query),
     normalizeText(imdbId),
     Number.isInteger(season) ? season : null,
     Number.isInteger(episode) ? episode : null,
     normalizeDetailPageLimit(maxDetailPages),
   ]);
+}
+
+function circuitKey(options = {}) {
+  const providerId = options.providerId || DEFAULT_PROVIDER_ID;
+  return options.mode === 'recent' ? providerId + ':recent' : providerId;
 }
 
 function createTask(key, options, maxTaskMs) {
